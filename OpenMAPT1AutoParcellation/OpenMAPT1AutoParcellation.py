@@ -33,6 +33,9 @@ import numpy as np
 import pandas as pd
 import zipfile
 import shutil
+import re
+import tempfile
+import datetime
 
 # Add module lib to path
 import sys
@@ -109,6 +112,15 @@ class OpenMAPT1AutoParcellationWidget(slicer.ScriptedLoadableModule.ScriptedLoad
         self.inputSelector.setMRMLScene(slicer.mrmlScene)
         self.layout.addWidget(self.inputSelector)
 
+        # Output folder: each run writes to its own subfolder <volume>_<date-time>, so results are never overwritten
+        self.layout.addWidget(qt.QLabel("Output folder (each run gets its own subfolder):"))
+        self.outputBaseSelector = ctk.ctkPathLineEdit()
+        self.outputBaseSelector.filters = ctk.ctkPathLineEdit.Dirs
+        self.outputBaseSelector.settingKey = "OpenMAPT1/OutputBaseFolder"
+        if not self.outputBaseSelector.currentPath:
+            self.outputBaseSelector.currentPath = self.defaultOutputBaseFolder()
+        self.layout.addWidget(self.outputBaseSelector)
+
         # Run button
         self.runButton = qt.QPushButton("Run OpenMAP-T1 Pipeline")
         self.runButton.enabled = True
@@ -142,6 +154,20 @@ class OpenMAPT1AutoParcellationWidget(slicer.ScriptedLoadableModule.ScriptedLoad
         self.layout.addStretch(1)
 
         self.checkModelsExist()
+
+    @staticmethod
+    def defaultOutputBaseFolder():
+        """Documents/OpenMAP-T1: outside the extension folder, which is replaced when the extension is updated."""
+        docs = qt.QStandardPaths.writableLocation(qt.QStandardPaths.DocumentsLocation) or os.path.expanduser("~")
+        return os.path.join(docs, "OpenMAP-T1")
+
+    def newRunFolder(self, volumeName):
+        base = self.outputBaseSelector.currentPath.strip() or self.defaultOutputBaseFolder()
+        safeName = re.sub(r"[^\w.-]+", "_", volumeName).strip("_") or "volume"
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        folder = os.path.join(base, f"{safeName}_{stamp}")
+        os.makedirs(folder, exist_ok=True)
+        return folder
 
     def logMessage(self, text):
         self.log.append(text)
@@ -220,8 +246,7 @@ class OpenMAPT1AutoParcellationWidget(slicer.ScriptedLoadableModule.ScriptedLoad
             self.resultDataFrame.to_excel(excel_path, index=False, sheet_name="Brain_Volumes")
             self.logMessage("Excel saved: " + excel_path)
             self.exportPathLabel.setText("<small><b>Saved:</b> " + excel_path + "</small>")
-            import subprocess
-            subprocess.Popen(["explorer", self.outputFolder])
+            qt.QDesktopServices.openUrl(qt.QUrl.fromLocalFile(self.outputFolder))
         except Exception as e:
             self.logMessage("Export error: " + str(e))
 
@@ -278,11 +303,20 @@ class OpenMAPT1AutoParcellationWidget(slicer.ScriptedLoadableModule.ScriptedLoad
 
         self.logMessage("Starting pipeline...")
 
-        output_folder = os.path.join(self.moduleDir, "output")
-        os.makedirs(output_folder, exist_ok=True)
+        output_folder = self.newRunFolder(volumeNode.GetName())
+        self.outputBaseSelector.addCurrentPathToHistory()
         self.outputFolder = output_folder
+        self.logMessage("Output folder: " + output_folder)
 
-        tmp_t1_path = os.path.join(output_folder, "T1_tmp.nii.gz")
+        # Input copy and the N4-corrected intermediate go to a temporary folder, removed at the end
+        work_folder = tempfile.mkdtemp(prefix="OpenMAPT1_")
+        try:
+            self._runPipelineSteps(volumeNode, output_folder, work_folder)
+        finally:
+            shutil.rmtree(work_folder, ignore_errors=True)
+
+    def _runPipelineSteps(self, volumeNode, output_folder, work_folder):
+        tmp_t1_path = os.path.join(work_folder, "T1_tmp.nii.gz")
         slicer.util.saveNode(volumeNode, tmp_t1_path)
         self.logMessage("T1 saved.")
 
@@ -299,7 +333,7 @@ class OpenMAPT1AutoParcellationWidget(slicer.ScriptedLoadableModule.ScriptedLoad
 
         # Pipeline
         self.logMessage("Preprocessing...")
-        odata, data = preprocessing(tmp_t1_path, output_folder, "T1")
+        odata, data = preprocessing(tmp_t1_path, work_folder, "T1")
         self.logMessage("Cropping...")
         cropped = cropping(data, cnet, device)
         self.logMessage("Stripping...")

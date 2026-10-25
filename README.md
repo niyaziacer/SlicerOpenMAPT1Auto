@@ -60,7 +60,9 @@ Automated brain MRI parcellation into **280 anatomical regions** using [OpenMAP-
 
 ## 📂 Output Files
 
-All outputs are saved in the `output/` folder inside the extension directory:
+Each run is saved in its own folder, `<volume name>_<date-time>` (for example `MRHead_20261025-1412`), under the
+**Output folder** chosen in the module panel (default: `Documents/OpenMAP-T1`). Earlier results are never overwritten,
+and they are kept when the extension is updated.
 
 | File | Description |
 |---|---|
